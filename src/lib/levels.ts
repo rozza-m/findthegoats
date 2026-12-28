@@ -103,7 +103,8 @@ export function pluralizeTargetLabel(label: string, count: number): string {
 export async function discoverDirectoryLevels(
   signal?: AbortSignal,
 ): Promise<LoadedLevel[]> {
-  const manifestRes = await fetch('/levels-manifest.json', {signal});
+  const baseUrl = import.meta.env.BASE_URL;
+  const manifestRes = await fetch(`${baseUrl}levels-manifest.json`, {signal});
   if (!manifestRes.ok) {
     throw new Error(`Could not read level directory (${manifestRes.status}).`);
   }
@@ -116,7 +117,10 @@ export async function discoverDirectoryLevels(
   const results = await Promise.all(
     files.map(async (entry): Promise<LoadedLevel | null> => {
       try {
-        const res = await fetch(entry.url, {signal});
+        const resolvedUrl = entry.url.startsWith('/')
+          ? entry.url
+          : `${baseUrl}${entry.url}`;
+        const res = await fetch(resolvedUrl, {signal});
         if (!res.ok) return null;
         const buffer = await res.arrayBuffer();
         const metadata = await parseHiddenStudioPng(buffer);

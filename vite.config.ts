@@ -7,6 +7,12 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 const LEVEL_SCAN_DIRS = ['assets/aistudio', 'levels'];
 
+function normalizeBasePath(raw?: string): string {
+  if (!raw || raw.trim() === '' || raw.trim() === '/') return '/';
+  const trimmed = raw.trim().replace(/^\/+|\/+$/g, '');
+  return `/${trimmed}/`;
+}
+
 function scanLevelDirectory(): Array<{url: string; fileName: string}> {
   const publicDir = path.resolve(__dirname, 'public');
   const discovered: Array<{url: string; fileName: string}> = [];
@@ -23,7 +29,7 @@ function scanLevelDirectory(): Array<{url: string; fileName: string}> {
 
     for (const entry of entries) {
       discovered.push({
-        url: `/${relDir}/${encodeURIComponent(entry.name)}`,
+        url: `${relDir}/${encodeURIComponent(entry.name)}`,
         fileName: entry.name,
       });
     }
@@ -32,15 +38,21 @@ function scanLevelDirectory(): Array<{url: string; fileName: string}> {
   return discovered;
 }
 
-function levelsManifestPlugin(): Plugin {
+function levelsManifestPlugin(base: string): Plugin {
+  const manifestPath = `${base}levels-manifest.json`;
   return {
     name: 'levels-manifest-plugin',
     configureServer(server) {
-      server.middlewares.use('/levels-manifest.json', (_req, res) => {
-        const payload = JSON.stringify({files: scanLevelDirectory()});
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-cache');
-        res.end(payload);
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url ?? '').split('?')[0];
+        if (pathname === '/levels-manifest.json' || pathname === manifestPath) {
+          const payload = JSON.stringify({files: scanLevelDirectory()});
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.end(payload);
+          return;
+        }
+        next();
       });
     },
     generateBundle() {
@@ -54,11 +66,14 @@ function levelsManifestPlugin(): Plugin {
 }
 
 export default defineConfig(() => {
+  const base = normalizeBasePath(process.env.VITE_BASE_PATH);
+
   return {
+    base,
     plugins: [
       react(),
       tailwindcss(),
-      levelsManifestPlugin(),
+      levelsManifestPlugin(base),
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
@@ -69,7 +84,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: '/',
+          id: base,
           name: 'Find the Goats',
           short_name: 'Find Goats',
           description:
@@ -77,23 +92,23 @@ export default defineConfig(() => {
           theme_color: '#FFFBF2',
           background_color: '#FFFBF2',
           display: 'standalone',
-          start_url: '/',
-          scope: '/',
+          start_url: base,
+          scope: base,
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: `${base}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: `${base}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: `${base}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
