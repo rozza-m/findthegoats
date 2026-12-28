@@ -14,6 +14,7 @@ interface LevelSelectProps {
   cachedDirectoryCount: number;
   totalDirectoryCount: number;
   isBackgroundCaching: boolean;
+  canBackgroundCache: boolean;
   onSelectLevel: (level: LevelSummary) => void;
   onImportPng: (file: File) => void;
   onDeleteCustomLevel: (level: LevelSummary) => void;
@@ -31,6 +32,7 @@ export function LevelSelect({
   cachedDirectoryCount,
   totalDirectoryCount,
   isBackgroundCaching,
+  canBackgroundCache,
   onSelectLevel,
   onImportPng,
   onDeleteCustomLevel,
@@ -59,6 +61,7 @@ export function LevelSelect({
 
   const showOfflineSyncBar =
     !loading &&
+    canBackgroundCache &&
     totalDirectoryCount > 0 &&
     cachedDirectoryCount < totalDirectoryCount;
   const offlineSyncPct =

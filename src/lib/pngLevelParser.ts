@@ -61,10 +61,10 @@ async function inflateBytes(compressed: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(buffer);
 }
 
-function validateAndNormalizeMetadata(
+export function validateAndNormalizeMetadata(
   raw: unknown,
-  ihdrWidth: number,
-  ihdrHeight: number,
+  ihdrWidth: number = 0,
+  ihdrHeight: number = 0,
 ): HiddenStudioLevelMetadata {
   if (!raw || typeof raw !== 'object') {
     throw new PngLevelParseError('Embedded level metadata is not a JSON object.');

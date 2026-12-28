@@ -36,6 +36,8 @@ interface GameViewportProps {
   missPulses: MissPulse[];
   onCanvasTap: (nx: number, ny: number, currentScale: number) => void;
   onUserInteraction?: () => void;
+  onImageLoaded?: () => void;
+  onOpenLevels?: () => void;
 }
 
 interface CameraState {
@@ -68,12 +70,19 @@ export const GameViewport = forwardRef<GameViewportHandle, GameViewportProps>(
       missPulses,
       onCanvasTap,
       onUserInteraction,
+      onImageLoaded,
+      onOpenLevels,
     },
     ref,
   ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const stageRef = useRef<HTMLDivElement | null>(null);
+    const imgRef = useRef<HTMLImageElement | null>(null);
     const lastInteractionEmitRef = useRef<number>(0);
+    const [imgStatus, setImgStatus] = useState<'loading' | 'loaded' | 'error'>(
+      'loading',
+    );
+    const [retryNonce, setRetryNonce] = useState(0);
 
     const notifyInteraction = useCallback(() => {
       if (!onUserInteraction) return;
@@ -391,6 +400,29 @@ export const GameViewport = forwardRef<GameViewportHandle, GameViewportProps>(
       cancelActiveAnimation,
     ]);
 
+    // Track native <img> load status when switching levels or retrying
+    useEffect(() => {
+      setRetryNonce(0);
+    }, [level.catalogId, level.imageUrl]);
+
+    useEffect(() => {
+      const img = imgRef.current;
+      if (img && img.complete && img.naturalWidth > 0) {
+        setImgStatus('loaded');
+        onImageLoaded?.();
+      } else {
+        setImgStatus('loading');
+      }
+    }, [level.catalogId, level.imageUrl, retryNonce, onImageLoaded]);
+
+    const resolvedImgSrc = useMemo(() => {
+      if (retryNonce === 0 || level.imageUrl.startsWith('blob:')) {
+        return level.imageUrl;
+      }
+      const sep = level.imageUrl.includes('?') ? '&' : '?';
+      return `${level.imageUrl}${sep}retry=${retryNonce}`;
+    }, [level.imageUrl, retryNonce]);
+
     // Non-passive wheel listener for smooth cursor-anchored zoom
     useEffect(() => {
       const container = containerRef.current;
@@ -585,7 +617,7 @@ export const GameViewport = forwardRef<GameViewportHandle, GameViewportProps>(
         setIsDragging(false);
         syncZoomControlStates();
 
-        if (!g.movedBeyondTap && !g.wasPinch) {
+        if (!g.movedBeyondTap && !g.wasPinch && imgStatus === 'loaded') {
           // Clean tap! Convert screen coordinates to normalized [0, 1] image space
           const container = containerRef.current;
           if (container) {
@@ -673,12 +705,19 @@ export const GameViewport = forwardRef<GameViewportHandle, GameViewportProps>(
         >
           <div className="relative h-full w-full overflow-hidden rounded-[28px] border-[4px] border-[#1E1B18] bg-white shadow-[10px_10px_0_#1E1B18]">
             <img
-              src={level.imageUrl}
+              ref={imgRef}
+              key={`${level.catalogId}_${retryNonce}`}
+              src={resolvedImgSrc}
               alt={level.displayTitle}
               width={imgW}
               height={imgH}
               draggable={false}
-              decoding="async"
+              fetchPriority="high"
+              onLoad={() => {
+                setImgStatus('loaded');
+                onImageLoaded?.();
+              }}
+              onError={() => setImgStatus('error')}
               className="block h-full w-full select-none pointer-events-none"
             />
 
@@ -820,6 +859,62 @@ export const GameViewport = forwardRef<GameViewportHandle, GameViewportProps>(
             </svg>
           </div>
         </div>
+
+        {/* Native image loading / error overlay (disappears as soon as the scene paints) */}
+        {imgStatus !== 'loaded' && (
+          <div
+            className="pointer-events-auto absolute inset-0 z-10 flex items-center justify-center p-6"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="neo-surface-lg w-full max-w-xs rounded-3xl bg-white p-6 text-center">
+              {level.thumbnailUrl && (
+                <img
+                  src={level.thumbnailUrl}
+                  alt={level.displayTitle}
+                  width={96}
+                  height={96}
+                  className="mx-auto h-24 w-24 rounded-2xl border-2 border-[#1E1B18] object-cover"
+                />
+              )}
+              <h2 className="mt-4 text-base font-bold text-[#1E1B18]">
+                {level.displayTitle}
+              </h2>
+              {imgStatus === 'error' ? (
+                <>
+                  <p className="mt-2 text-xs font-medium text-[#1E1B18]/75">
+                    Could not load this scene. Check your connection if it has
+                    not been cached yet.
+                  </p>
+                  <div className="mt-5 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setImgStatus('loading');
+                        setRetryNonce((n) => n + 1);
+                      }}
+                      className="neo-btn min-h-[44px] flex-1 rounded-2xl bg-[#FFE89E] px-4 py-2 text-xs font-bold text-[#1E1B18] cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                    {onOpenLevels && (
+                      <button
+                        type="button"
+                        onClick={onOpenLevels}
+                        className="neo-btn min-h-[44px] flex-1 rounded-2xl bg-white px-4 py-2 text-xs font-semibold text-[#1E1B18] cursor-pointer"
+                      >
+                        Back
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p className="mt-1.5 text-xs text-[#1E1B18]/65">
+                  Loading scene…
+                </p>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Bottom-right unobtrusive zoom controls */}
         <div

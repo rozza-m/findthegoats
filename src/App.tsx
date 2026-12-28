@@ -10,9 +10,11 @@ import {OfflineIndicator} from './components/OfflineIndicator';
 import {TopHud} from './components/TopHud';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
 import {
+  cacheDirectoryLevelInBackground,
+  canUseBackgroundOfflineCache,
   discoverDirectoryLevelSummaries,
-  downloadFullLevelToCache,
   importAndCachePngFile,
+  isDirectoryLevelCached,
   loadCachedCustomLevelSummaries,
   loadPlayableLevel,
   removeCachedCustomLevel,
@@ -59,6 +61,7 @@ export default function App() {
   const [loadingLevels, setLoadingLevels] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [canBackgroundCache, setCanBackgroundCache] = useState<boolean>(false);
   const [isBackgroundCaching, setIsBackgroundCaching] =
     useState<boolean>(false);
 
@@ -113,15 +116,26 @@ export default function App() {
     };
   }, []);
 
-  // Revoke previous full-image Object URL whenever activeLevel changes or clears
+  // Revoke previous custom-upload Object URL whenever activeLevel changes or clears
   useEffect(() => {
     const currentUrl = activeLevel?.imageUrl;
     return () => {
-      if (currentUrl) {
+      if (currentUrl && currentUrl.startsWith('blob:')) {
         URL.revokeObjectURL(currentUrl);
       }
     };
   }, [activeLevel?.imageUrl]);
+
+  // Check once whether persistent CacheStorage is available for gentle background caching
+  useEffect(() => {
+    let active = true;
+    void canUseBackgroundOfflineCache().then((supported) => {
+      if (active) setCanBackgroundCache(supported);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Fast initial load: read ONLY ~12 KB headers + 128px hsTb thumbnails
   const loadAllAvailableLevels = useCallback(async (signal?: AbortSignal) => {
@@ -139,7 +153,9 @@ export default function App() {
       if (dirResult.status === 'fulfilled') {
         setDirectoryLevels((prev) => {
           prev.forEach((l) => {
-            if (l.thumbnailUrl) URL.revokeObjectURL(l.thumbnailUrl);
+            if (l.thumbnailUrl?.startsWith('blob:')) {
+              URL.revokeObjectURL(l.thumbnailUrl);
+            }
           });
           return dirResult.value;
         });
@@ -154,7 +170,9 @@ export default function App() {
       if (customResult.status === 'fulfilled') {
         setCustomLevels((prev) => {
           prev.forEach((l) => {
-            if (l.thumbnailUrl) URL.revokeObjectURL(l.thumbnailUrl);
+            if (l.thumbnailUrl?.startsWith('blob:')) {
+              URL.revokeObjectURL(l.thumbnailUrl);
+            }
           });
           return customResult.value;
         });
@@ -176,9 +194,10 @@ export default function App() {
     return () => controller.abort();
   }, [loadAllAvailableLevels]);
 
-  // After initial thumbnails load, gently cache full PNGs in the background (1 at a time)
-  // Pause background downloads while a user-selected level is actively opening
-  const isOpeningLevel = openingSummary !== null;
+  // Gently cache uncached bundled PNGs in the background (1 at a time) ONLY while
+  // browsing Level Select with persistent CacheStorage available. Opening a level
+  // immediately aborts any in-flight background fetch so the active scene gets full bandwidth.
+  const isPlayingOrOpening = activeLevel !== null || openingSummary !== null;
   const nextUncachedLevel = useMemo(
     () => directoryLevels.find((l) => !l.isCachedOffline && l.sourceUrl) ?? null,
     [directoryLevels],
@@ -188,7 +207,8 @@ export default function App() {
     if (
       loadingLevels ||
       !isOnline ||
-      isOpeningLevel ||
+      !canBackgroundCache ||
+      isPlayingOrOpening ||
       !nextUncachedLevel?.sourceUrl
     ) {
       setIsBackgroundCaching(false);
@@ -199,29 +219,49 @@ export default function App() {
     let cancelled = false;
     const {catalogId, sourceUrl} = nextUncachedLevel;
 
-    setIsBackgroundCaching(true);
-    void downloadFullLevelToCache(sourceUrl, controller.signal)
-      .then(() => {
-        if (cancelled || controller.signal.aborted) return;
-        setDirectoryLevels((prev) =>
-          prev.map((lvl) =>
-            lvl.catalogId === catalogId
-              ? {...lvl, isCachedOffline: true}
-              : lvl,
-          ),
-        );
-      })
-      .catch(() => {
-        if (!cancelled) {
+    // Short settle delay so tapping a level right after load never fights a background fetch
+    const delayId = window.setTimeout(() => {
+      if (cancelled || controller.signal.aborted) return;
+      setIsBackgroundCaching(true);
+
+      void cacheDirectoryLevelInBackground(sourceUrl, controller.signal)
+        .then((cached) => {
+          if (cancelled || controller.signal.aborted) return;
+          if (cached) {
+            setDirectoryLevels((prev) =>
+              prev.map((lvl) =>
+                lvl.catalogId === catalogId
+                  ? {...lvl, isCachedOffline: true}
+                  : lvl,
+              ),
+            );
+          } else {
+            // Storage quota / restricted cache — stop background preloading gracefully
+            setCanBackgroundCache(false);
+            setIsBackgroundCaching(false);
+          }
+        })
+        .catch((err) => {
+          if (cancelled || controller.signal.aborted) return;
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
           setIsBackgroundCaching(false);
-        }
-      });
+        });
+    }, 800);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(delayId);
       controller.abort();
     };
-  }, [loadingLevels, isOnline, isOpeningLevel, nextUncachedLevel]);
+  }, [
+    loadingLevels,
+    isOnline,
+    canBackgroundCache,
+    isPlayingOrOpening,
+    nextUncachedLevel,
+  ]);
 
   const activeProgressKey = activeLevel?.progressKey ?? '';
   const totalTargets = activeLevel?.metadata.targets.length ?? 0;
@@ -335,38 +375,62 @@ export default function App() {
       setShowCompletionModal(false);
       setImportError(null);
       setOpeningError(null);
-      setOpeningSummary(summary);
       clearMissPulses();
       resetSearchTracker();
 
+      // Bundled directory levels open immediately using native <img> streaming
+      if (!summary.isImported && summary.sourceUrl) {
+        setOpeningSummary(null);
+        setActiveLevel({
+          ...summary,
+          imageUrl: summary.sourceUrl,
+        });
+        return;
+      }
+
+      // Uploaded custom PNGs load from IndexedDB into a local Object URL
+      setOpeningSummary(summary);
       try {
-        const playable = await loadPlayableLevel(summary, controller.signal);
+        const playable = await loadPlayableLevel(summary);
         if (controller.signal.aborted) {
-          URL.revokeObjectURL(playable.imageUrl);
+          if (playable.imageUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(playable.imageUrl);
+          }
           return;
         }
         setActiveLevel(playable);
         setOpeningSummary(null);
-        if (!summary.isImported && playable.isCachedOffline) {
-          setDirectoryLevels((prev) =>
-            prev.map((lvl) =>
-              lvl.catalogId === summary.catalogId
-                ? {...lvl, isCachedOffline: true}
-                : lvl,
-            ),
-          );
-        }
       } catch (err) {
         if (controller.signal.aborted) return;
         setOpeningError(
           err instanceof Error
             ? err.message
-            : 'Could not open this level. Check your connection if it has not been cached yet.',
+            : 'Could not open this level from local cache.',
         );
       }
     },
     [clearMissPulses, resetSearchTracker],
   );
+
+  // Sync offline status after a bundled level finishes native <img> loading
+  const handleActiveImageLoaded = useCallback(() => {
+    if (!activeLevel || activeLevel.isImported || !activeLevel.sourceUrl) {
+      return;
+    }
+    const {catalogId, sourceUrl} = activeLevel;
+    window.setTimeout(() => {
+      void isDirectoryLevelCached(sourceUrl).then((cached) => {
+        if (!cached) return;
+        setDirectoryLevels((prev) =>
+          prev.map((lvl) =>
+            lvl.catalogId === catalogId && !lvl.isCachedOffline
+              ? {...lvl, isCachedOffline: true}
+              : lvl,
+          ),
+        );
+      });
+    }, 250);
+  }, [activeLevel]);
 
   const handleReturnToLevelSelect = useCallback(() => {
     openLevelAbortRef.current?.abort();
@@ -640,6 +704,8 @@ export default function App() {
             missPulses={missPulses}
             onCanvasTap={handleCanvasTap}
             onUserInteraction={handleUserInteraction}
+            onImageLoaded={handleActiveImageLoaded}
+            onOpenLevels={handleReturnToLevelSelect}
           />
 
           <CompletionModal
@@ -666,6 +732,7 @@ export default function App() {
           cachedDirectoryCount={cachedDirectoryCount}
           totalDirectoryCount={totalDirectoryCount}
           isBackgroundCaching={isBackgroundCaching}
+          canBackgroundCache={canBackgroundCache}
           onSelectLevel={(lvl) => void handleSelectLevel(lvl)}
           onImportPng={handleImportPng}
           onDeleteCustomLevel={handleDeleteCustomLevel}
