@@ -27,7 +27,7 @@ const INITIAL_HEADER_RANGE_BYTES = 32 * 1024;
 const MAX_HEADER_RANGE_BYTES = 256 * 1024;
 
 // Deduplicates concurrent full-level downloads (e.g. background preloader + user tap)
-const inFlightDownloads = new Map<string, Promise<void>>();
+const inFlightDownloads = new Map<string, Promise<Blob>>();
 
 const PLACEHOLDER_TITLES = new Set(['untitled level', 'untitled', '']);
 const PLACEHOLDER_LABELS = new Set(['object', 'item', 'target', '']);
@@ -128,6 +128,7 @@ async function fetchRangeOrStreamHeader(
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
   const res = await fetch(url, {
+    cache: 'no-store',
     headers: {Range: `bytes=0-${maxBytes - 1}`},
     signal,
   });
@@ -318,38 +319,79 @@ export async function discoverDirectoryLevelSummaries(
   return results.filter((lvl): lvl is LevelSummary => lvl !== null);
 }
 
+function waitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, {once: true});
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 /**
  * Downloads a single full level PNG into Cache Storage (deduplicated per URL).
+ * Returns the downloaded Blob cleanly without tee'ing/cloning an unconsumed
+ * stream, and decouples caller abort signals from the shared in-flight fetch.
  */
 export async function downloadFullLevelToCache(
   url: string,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<Blob> {
   const fullCache = await openCacheSafe(FULL_LEVEL_CACHE);
   if (fullCache) {
     const existing = await fullCache.match(url);
-    if (existing) return;
+    if (existing) {
+      return await existing.blob();
+    }
   }
 
-  const existingPromise = inFlightDownloads.get(url);
-  if (existingPromise) {
-    return existingPromise;
+  let sharedPromise = inFlightDownloads.get(url);
+  if (!sharedPromise) {
+    sharedPromise = (async () => {
+      let res = await fetch(url);
+      // Guard against browsers/CDNs returning a cached 206 from an earlier Range fetch
+      if (res.status === 206) {
+        res = await fetch(url, {cache: 'reload'});
+      }
+      if (!res.ok) {
+        throw new Error(`Could not download level (${res.status}).`);
+      }
+
+      const blob = await res.blob();
+      if (fullCache) {
+        await fullCache
+          .put(
+            url,
+            new Response(blob, {
+              status: 200,
+              headers: {'Content-Type': 'image/png'},
+            }),
+          )
+          .catch(() => {});
+      }
+      return blob;
+    })().finally(() => {
+      inFlightDownloads.delete(url);
+    });
+
+    inFlightDownloads.set(url, sharedPromise);
   }
 
-  const downloadPromise = (async () => {
-    const res = await fetch(url, {signal});
-    if (!res.ok) {
-      throw new Error(`Could not download level (${res.status}).`);
-    }
-    if (fullCache) {
-      await fullCache.put(url, res.clone());
-    }
-  })().finally(() => {
-    inFlightDownloads.delete(url);
-  });
-
-  inFlightDownloads.set(url, downloadPromise);
-  return downloadPromise;
+  return waitWithAbort(sharedPromise, signal);
 }
 
 /**
@@ -376,33 +418,16 @@ export async function loadPlayableLevel(
     throw new Error('Missing level source URL.');
   }
 
+  const blob = await downloadFullLevelToCache(summary.sourceUrl, signal);
   const fullCache = await openCacheSafe(FULL_LEVEL_CACHE);
-  let cached = fullCache ? await fullCache.match(summary.sourceUrl) : undefined;
+  const isNowCached = Boolean(
+    fullCache && (await fullCache.match(summary.sourceUrl)),
+  );
 
-  if (!cached) {
-    await downloadFullLevelToCache(summary.sourceUrl, signal);
-    cached = fullCache ? await fullCache.match(summary.sourceUrl) : undefined;
-  }
-
-  if (cached) {
-    const blob = await cached.blob();
-    return {
-      ...summary,
-      imageUrl: URL.createObjectURL(blob),
-      isCachedOffline: true,
-    };
-  }
-
-  // Fallback if Cache Storage is disabled in a restricted browsing context
-  const res = await fetch(summary.sourceUrl, {signal});
-  if (!res.ok) {
-    throw new Error(`Could not load level image (${res.status}).`);
-  }
-  const blob = await res.blob();
   return {
     ...summary,
     imageUrl: URL.createObjectURL(blob),
-    isCachedOffline: false,
+    isCachedOffline: isNowCached,
   };
 }
 

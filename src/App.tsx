@@ -177,13 +177,20 @@ export default function App() {
   }, [loadAllAvailableLevels]);
 
   // After initial thumbnails load, gently cache full PNGs in the background (1 at a time)
+  // Pause background downloads while a user-selected level is actively opening
+  const isOpeningLevel = openingSummary !== null;
   const nextUncachedLevel = useMemo(
     () => directoryLevels.find((l) => !l.isCachedOffline && l.sourceUrl) ?? null,
     [directoryLevels],
   );
 
   useEffect(() => {
-    if (loadingLevels || !isOnline || !nextUncachedLevel?.sourceUrl) {
+    if (
+      loadingLevels ||
+      !isOnline ||
+      isOpeningLevel ||
+      !nextUncachedLevel?.sourceUrl
+    ) {
       setIsBackgroundCaching(false);
       return;
     }
@@ -214,7 +221,7 @@ export default function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [loadingLevels, isOnline, nextUncachedLevel]);
+  }, [loadingLevels, isOnline, isOpeningLevel, nextUncachedLevel]);
 
   const activeProgressKey = activeLevel?.progressKey ?? '';
   const totalTargets = activeLevel?.metadata.targets.length ?? 0;
