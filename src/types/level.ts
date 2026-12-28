@@ -43,21 +43,32 @@ export interface HiddenStudioLevelMetadata {
   targets: LevelTarget[];
 }
 
-export interface LoadedLevel {
+export interface ParsedPngHeader {
+  metadata: HiddenStudioLevelMetadata;
+  thumbnailBlob: Blob | null;
+}
+
+/**
+ * Lightweight level entry for Level Select — populated solely from the PNG
+ * header (~12 KB) + embedded 128px hsTb preview without decoding the full PNG.
+ */
+export interface LevelSummary {
   catalogId: string;
   progressKey: string;
   metadata: HiddenStudioLevelMetadata;
   displayTitle: string;
   displayTargetLabel: string;
-  imageUrl: string;
-  isImported?: boolean;
+  thumbnailUrl: string | null;
+  sourceUrl: string | null;
+  isImported: boolean;
+  isCachedOffline: boolean;
 }
 
-export interface LevelCatalogEntry {
-  id: string;
-  assetUrl: string;
-  fallbackTitle?: string;
-  fallbackTargetLabel?: string;
+/**
+ * Fully loaded playable level with an active Object URL for the full PNG.
+ */
+export interface LoadedLevel extends LevelSummary {
+  imageUrl: string;
 }
 
 export interface LevelProgressRecord {

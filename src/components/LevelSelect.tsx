@@ -1,19 +1,22 @@
-import {Check, Trash2, Upload, Volume2, VolumeX} from 'lucide-react';
+import {Check, Image as ImageIcon, Trash2, Upload, Volume2, VolumeX} from 'lucide-react';
 import {useRef, useState} from 'react';
 import {pluralizeTargetLabel} from '../lib/levels';
-import type {LoadedLevel, ProgressMap} from '../types/level';
+import type {LevelSummary, ProgressMap} from '../types/level';
 import {PWAInstallButton} from './PWAInstallButton';
 
 interface LevelSelectProps {
-  levels: LoadedLevel[];
+  levels: LevelSummary[];
   loading: boolean;
   loadError: string | null;
   importError: string | null;
   progressMap: ProgressMap;
   muted: boolean;
-  onSelectLevel: (level: LoadedLevel) => void;
+  cachedDirectoryCount: number;
+  totalDirectoryCount: number;
+  isBackgroundCaching: boolean;
+  onSelectLevel: (level: LevelSummary) => void;
   onImportPng: (file: File) => void;
-  onDeleteCustomLevel: (level: LoadedLevel) => void;
+  onDeleteCustomLevel: (level: LevelSummary) => void;
   onToggleMute: () => void;
   onRetryLoad: () => void;
 }
@@ -25,6 +28,9 @@ export function LevelSelect({
   importError,
   progressMap,
   muted,
+  cachedDirectoryCount,
+  totalDirectoryCount,
+  isBackgroundCaching,
   onSelectLevel,
   onImportPng,
   onDeleteCustomLevel,
@@ -50,6 +56,15 @@ export function LevelSelect({
     ).length;
     return acc + (total > 0 && found >= total ? 1 : 0);
   }, 0);
+
+  const showOfflineSyncBar =
+    !loading &&
+    totalDirectoryCount > 0 &&
+    cachedDirectoryCount < totalDirectoryCount;
+  const offlineSyncPct =
+    totalDirectoryCount > 0
+      ? Math.min(100, (cachedDirectoryCount / totalDirectoryCount) * 100)
+      : 0;
 
   return (
     <div className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#FFFBF2] text-[#1E1B18]">
@@ -114,8 +129,34 @@ export function LevelSelect({
       </header>
 
       {/* Main Scrollable Level Grid */}
-      <div className="relative z-10 flex-1 overflow-y-auto px-4 pb-10 pt-2 sm:px-6">
+      <div className="relative z-10 flex-1 overflow-y-auto px-4 pb-10 pt-1 sm:px-6">
         <div className="mx-auto w-full max-w-6xl">
+          {/* Subtle background offline-caching progress bar */}
+          {showOfflineSyncBar && (
+            <div
+              className="mb-4 rounded-2xl border border-[#1E1B18]/20 bg-white/75 px-3.5 py-2"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#1E1B18]/70">
+                <span>
+                  {isBackgroundCaching
+                    ? 'Saving scenes for offline play'
+                    : 'Offline cache paused'}
+                </span>
+                <span className="tabular-nums">
+                  {cachedDirectoryCount} / {totalDirectoryCount}
+                </span>
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#1E1B18]/10">
+                <div
+                  className="h-full origin-left rounded-full bg-[#BEE9F7] transition-transform duration-300 ease-out"
+                  style={{transform: `scaleX(${offlineSyncPct / 100})`}}
+                />
+              </div>
+            </div>
+          )}
+
           {importError && (
             <div
               role="alert"
@@ -126,15 +167,18 @@ export function LevelSelect({
           )}
 
           {loading ? (
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {[0, 1, 2].map((idx) => (
                 <div
                   key={idx}
-                  className="neo-surface overflow-hidden rounded-3xl bg-white p-3"
+                  className="neo-surface flex items-center gap-3.5 rounded-3xl bg-white p-3"
                 >
-                  <div className="aspect-video w-full rounded-2xl border-2 border-[#1E1B18]/20 bg-[#FFE89E]/35" />
-                  <div className="mt-3 h-5 w-1/2 rounded-lg bg-[#1E1B18]/10" />
-                  <div className="mt-2 h-2.5 w-full rounded-full bg-[#1E1B18]/10" />
+                  <div className="h-24 w-24 shrink-0 rounded-2xl border-2 border-[#1E1B18]/20 bg-[#FFE89E]/35 sm:h-28 sm:w-28" />
+                  <div className="min-w-0 flex-1 space-y-2.5">
+                    <div className="h-4 w-2/3 rounded-lg bg-[#1E1B18]/10" />
+                    <div className="h-3 w-1/2 rounded-lg bg-[#1E1B18]/10" />
+                    <div className="h-2.5 w-full rounded-full bg-[#1E1B18]/10" />
+                  </div>
                 </div>
               ))}
             </div>
@@ -174,7 +218,7 @@ export function LevelSelect({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {levels.map((lvl) => {
                 const total = lvl.metadata.targets.length;
                 const validIds = new Set(lvl.metadata.targets.map((t) => t.id));
@@ -199,63 +243,73 @@ export function LevelSelect({
                     <button
                       type="button"
                       onClick={() => onSelectLevel(lvl)}
-                      className="flex flex-1 flex-col p-3 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-[#1E1B18]"
+                      className="flex flex-1 items-center gap-3.5 p-3 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-[#1E1B18]"
                     >
-                      {/* Artwork Preview */}
-                      <div className="relative aspect-video w-full overflow-hidden rounded-2xl border-2 border-[#1E1B18] bg-[#FFFBF2]">
-                        <img
-                          src={lvl.imageUrl}
-                          alt={lvl.displayTitle}
-                          loading="lazy"
-                          decoding="async"
-                          className="h-full w-full object-cover transition-transform duration-200 ease-out group-hover:scale-[1.03]"
-                        />
+                      {/* Native-resolution 128x128 hsTb Preview */}
+                      <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-2xl border-2 border-[#1E1B18] bg-[#FFFBF2] sm:h-28 sm:w-28">
+                        {lvl.thumbnailUrl ? (
+                          <img
+                            src={lvl.thumbnailUrl}
+                            alt={lvl.displayTitle}
+                            width={128}
+                            height={128}
+                            decoding="async"
+                            className="h-full w-full object-cover transition-transform duration-200 ease-out group-hover:scale-[1.04]"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center bg-[#FFE89E]/40 text-[#1E1B18]/45">
+                            <ImageIcon className="h-7 w-7" strokeWidth={2} />
+                          </div>
+                        )}
                         {isDone && (
                           <span
-                            className="absolute top-2.5 right-2.5 flex h-9 w-9 items-center justify-center rounded-xl border-2 border-[#1E1B18] bg-[#B8F2D6] shadow-[2px_2px_0_#1E1B18]"
+                            className="absolute top-1.5 right-1.5 flex h-7 w-7 items-center justify-center rounded-lg border-2 border-[#1E1B18] bg-[#B8F2D6] shadow-[2px_2px_0_#1E1B18]"
                             aria-label="Scene completed"
                           >
-                            <Check className="h-5 w-5 text-[#1E1B18]" strokeWidth={2.8} />
+                            <Check
+                              className="h-4 w-4 text-[#1E1B18]"
+                              strokeWidth={2.8}
+                            />
                           </span>
                         )}
                       </div>
 
                       {/* Title & Progress */}
-                      <div className="mt-3 flex items-baseline justify-between gap-2 px-1">
+                      <div className="min-w-0 flex-1 py-0.5 pr-1">
                         <h2 className="truncate text-base font-bold tracking-tight text-[#1E1B18]">
                           {lvl.displayTitle}
                         </h2>
-                        <span className="shrink-0 text-xs font-semibold text-[#1E1B18]/75 tabular-nums whitespace-nowrap">
+                        <div className="mt-1 text-xs font-semibold text-[#1E1B18]/75 tabular-nums">
                           {found}/{total} {plural}
-                        </span>
-                      </div>
+                        </div>
 
-                      <div className="mt-2 px-1">
-                        <div
-                          className="h-2.5 w-full overflow-hidden rounded-full border border-[#1E1B18] bg-[#FFFBF2]"
-                          role="progressbar"
-                          aria-valuenow={found}
-                          aria-valuemin={0}
-                          aria-valuemax={total}
-                          aria-label={`${lvl.displayTitle}: ${found} of ${total} ${plural} found`}
-                        >
+                        <div className="mt-2.5">
                           <div
-                            className="h-full origin-left bg-[#B8F2D6]"
-                            style={{transform: `scaleX(${pct / 100})`}}
-                          />
+                            className="h-2.5 w-full overflow-hidden rounded-full border border-[#1E1B18] bg-[#FFFBF2]"
+                            role="progressbar"
+                            aria-valuenow={found}
+                            aria-valuemin={0}
+                            aria-valuemax={total}
+                            aria-label={`${lvl.displayTitle}: ${found} of ${total} ${plural} found`}
+                          >
+                            <div
+                              className="h-full origin-left bg-[#B8F2D6]"
+                              style={{transform: `scaleX(${pct / 100})`}}
+                            />
+                          </div>
                         </div>
-                      </div>
 
-                      {lvl.isImported && (
-                        <div className="mt-2 px-1 text-[11px] font-medium text-[#1E1B18]/60">
-                          Saved offline upload
-                        </div>
-                      )}
+                        {lvl.isImported && (
+                          <div className="mt-2 text-[11px] font-medium text-[#1E1B18]/60">
+                            Saved offline upload
+                          </div>
+                        )}
+                      </div>
                     </button>
 
                     {/* Delete button for cached uploaded PNGs */}
                     {lvl.isImported && (
-                      <div className="border-t-2 border-[#1E1B18]/10 px-3 py-2.5">
+                      <div className="border-t-2 border-[#1E1B18]/10 px-3 py-2">
                         {isConfirmingDelete ? (
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-semibold text-[#1E1B18]">

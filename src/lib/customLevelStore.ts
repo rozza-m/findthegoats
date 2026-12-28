@@ -50,6 +50,23 @@ export async function getAllCachedCustomLevels(): Promise<StoredCustomLevel[]> {
   }
 }
 
+export async function getCachedCustomLevelById(
+  id: string,
+): Promise<StoredCustomLevel | null> {
+  try {
+    const db = await openDatabase();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(id);
+      req.onsuccess = () =>
+        resolve((req.result as StoredCustomLevel | undefined) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function saveCachedCustomLevel(
   record: StoredCustomLevel,
 ): Promise<void> {

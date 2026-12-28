@@ -2,6 +2,7 @@ import type {
   HiddenStudioLevelMetadata,
   HitTestResult,
   LevelTarget,
+  ParsedPngHeader,
 } from '../types/level';
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -17,6 +18,16 @@ export class PngLevelParseError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'PngLevelParseError';
+  }
+}
+
+export class PngHeaderTruncatedError extends Error {
+  readonly neededBytes: number;
+
+  constructor(neededBytes: number) {
+    super(`PNG header requires at least ${neededBytes} bytes.`);
+    this.name = 'PngHeaderTruncatedError';
+    this.neededBytes = neededBytes;
   }
 }
 
@@ -173,12 +184,43 @@ function validateAndNormalizeMetadata(
 }
 
 /**
- * Parses a single lossless PNG ArrayBuffer containing an embedded
- * HiddenStudioLevel (or legacy HiddenCatsLevel) iTXt / tEXt chunk.
+ * Checks whether a partial PNG buffer already contains all chunks prior to
+ * the first IDAT chunk (used when streaming or fetching byte ranges).
  */
-export async function parseHiddenStudioPng(
+export function hasCompletePreIdatHeader(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 20) return false;
+  for (let i = 0; i < PNG_SIGNATURE.length; i++) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return false;
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 8;
+
+  while (offset + 8 <= bytes.byteLength) {
+    const length = view.getUint32(offset, false);
+    const type = readAscii(bytes, offset + 4, 4);
+    if (type === 'IDAT' || type === 'IEND') {
+      return true;
+    }
+    const nextOffset = offset + 12 + length;
+    if (nextOffset > bytes.byteLength) {
+      return false;
+    }
+    offset = nextOffset;
+  }
+
+  return false;
+}
+
+/**
+ * Parses a full or partial PNG ArrayBuffer (pre-IDAT header bytes) to extract:
+ * - Embedded HiddenStudioLevel (or legacy HiddenCatsLevel) iTXt/tEXt metadata
+ * - Embedded hsTb thumbnail chunk (`mimeType\0` + binary image bytes) if present
+ */
+export async function parseHiddenStudioPngHeader(
   buffer: ArrayBuffer,
-): Promise<HiddenStudioLevelMetadata> {
+  options?: {isPartial?: boolean},
+): Promise<ParsedPngHeader> {
   const bytes = new Uint8Array(buffer);
   if (bytes.byteLength < 33) {
     throw new PngLevelParseError('File is too small to be a valid PNG.');
@@ -200,6 +242,7 @@ export async function parseHiddenStudioPng(
   let ihdrHeight = 0;
   let iTxtPayload: string | null = null;
   let tExtFallbackPayload: string | null = null;
+  let thumbnailBlob: Blob | null = null;
 
   while (offset + 12 <= bytes.byteLength) {
     const length = view.getUint32(offset, false);
@@ -207,7 +250,15 @@ export async function parseHiddenStudioPng(
     const dataStart = offset + 8;
     const dataEnd = dataStart + length;
 
+    // For partial header buffers, stop immediately once we hit IDAT
+    if (type === 'IDAT' && options?.isPartial) {
+      break;
+    }
+
     if (dataEnd + 4 > bytes.byteLength) {
+      if (options?.isPartial && type !== 'IDAT') {
+        throw new PngHeaderTruncatedError(dataEnd + 4 + 4096);
+      }
       break;
     }
 
@@ -249,6 +300,15 @@ export async function parseHiddenStudioPng(
           );
         }
       }
+    } else if (type === 'hsTb' && thumbnailBlob === null && length > 4) {
+      const z1 = findZeroByte(bytes, dataStart, dataEnd);
+      if (z1 !== -1 && z1 + 1 < dataEnd) {
+        const mime =
+          readAscii(bytes, dataStart, z1 - dataStart).trim() || 'image/webp';
+        const thumbCopy = new Uint8Array(dataEnd - (z1 + 1));
+        thumbCopy.set(bytes.subarray(z1 + 1, dataEnd));
+        thumbnailBlob = new Blob([thumbCopy], {type: mime});
+      }
     } else if (type === 'IEND') {
       break;
     }
@@ -258,6 +318,9 @@ export async function parseHiddenStudioPng(
 
   const rawJson = iTxtPayload ?? tExtFallbackPayload;
   if (!rawJson) {
+    if (options?.isPartial) {
+      throw new PngHeaderTruncatedError(bytes.byteLength * 2);
+    }
     throw new PngLevelParseError(
       'No HiddenStudioLevel metadata chunk was found inside this PNG.',
     );
@@ -272,7 +335,22 @@ export async function parseHiddenStudioPng(
     );
   }
 
-  return validateAndNormalizeMetadata(parsed, ihdrWidth, ihdrHeight);
+  return {
+    metadata: validateAndNormalizeMetadata(parsed, ihdrWidth, ihdrHeight),
+    thumbnailBlob,
+  };
+}
+
+/**
+ * Convenience wrapper for parsing a complete PNG ArrayBuffer.
+ */
+export async function parseHiddenStudioPng(
+  buffer: ArrayBuffer,
+): Promise<HiddenStudioLevelMetadata> {
+  const {metadata} = await parseHiddenStudioPngHeader(buffer, {
+    isPartial: false,
+  });
+  return metadata;
 }
 
 /**

@@ -8,10 +8,13 @@ import {
 import {LevelSelect} from './components/LevelSelect';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {TopHud} from './components/TopHud';
+import {useOnlineStatus} from './hooks/useOnlineStatus';
 import {
-  discoverDirectoryLevels,
+  discoverDirectoryLevelSummaries,
+  downloadFullLevelToCache,
   importAndCachePngFile,
-  loadCachedCustomLevels,
+  loadCachedCustomLevelSummaries,
+  loadPlayableLevel,
   removeCachedCustomLevel,
 } from './lib/levels';
 import {hitTestTargets} from './lib/pngLevelParser';
@@ -22,7 +25,7 @@ import {
   persistSoundMuted,
 } from './lib/progress';
 import {playCompleteSound, playFoundSound, playMissSound} from './lib/sound';
-import type {LoadedLevel, ProgressMap} from './types/level';
+import type {LevelSummary, LoadedLevel, ProgressMap} from './types/level';
 
 const HELP_NUDGE_THRESHOLD_MS = 40_000;
 const ACTIVE_SEARCH_WINDOW_MS = 6_000;
@@ -32,6 +35,7 @@ export default function App() {
   const missIdCounterRef = useRef(1);
   const missTimeoutsRef = useRef<Map<number, number>>(new Map());
   const nudgeTimeoutRef = useRef<number | null>(null);
+  const openLevelAbortRef = useRef<AbortController | null>(null);
   const searchTrackerRef = useRef<{
     activeMs: number;
     lastInteractionAt: number | null;
@@ -42,12 +46,21 @@ export default function App() {
     pendingTimer: null,
   });
 
-  const [directoryLevels, setDirectoryLevels] = useState<LoadedLevel[]>([]);
-  const [customLevels, setCustomLevels] = useState<LoadedLevel[]>([]);
-  const [activeCatalogId, setActiveCatalogId] = useState<string | null>(null);
+  const isOnline = useOnlineStatus();
+
+  const [directoryLevels, setDirectoryLevels] = useState<LevelSummary[]>([]);
+  const [customLevels, setCustomLevels] = useState<LevelSummary[]>([]);
+  const [activeLevel, setActiveLevel] = useState<LoadedLevel | null>(null);
+  const [openingSummary, setOpeningSummary] = useState<LevelSummary | null>(
+    null,
+  );
+  const [openingError, setOpeningError] = useState<string | null>(null);
+
   const [loadingLevels, setLoadingLevels] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [isBackgroundCaching, setIsBackgroundCaching] =
+    useState<boolean>(false);
 
   const [progressMap, setProgressMap] = useState<ProgressMap>(() =>
     loadProgressMap(),
@@ -66,12 +79,10 @@ export default function App() {
     [directoryLevels, customLevels],
   );
 
-  const activeLevel: LoadedLevel | null = useMemo(
-    () =>
-      activeCatalogId
-        ? (allLevels.find((l) => l.catalogId === activeCatalogId) ?? null)
-        : null,
-    [allLevels, activeCatalogId],
+  const totalDirectoryCount = directoryLevels.length;
+  const cachedDirectoryCount = useMemo(
+    () => directoryLevels.filter((l) => l.isCachedOffline).length,
+    [directoryLevels],
   );
 
   const resetSearchTracker = useCallback(() => {
@@ -85,9 +96,10 @@ export default function App() {
     setHelpNudgeGlow(false);
   }, []);
 
-  // Cleanup timers on unmount
+  // Cleanup timers and active Object URL on unmount
   useEffect(() => {
     return () => {
+      openLevelAbortRef.current?.abort();
       for (const timer of missTimeoutsRef.current.values()) {
         window.clearTimeout(timer);
       }
@@ -101,22 +113,34 @@ export default function App() {
     };
   }, []);
 
-  // Discover compatible PNGs from level directory & hydrate cached uploads from IndexedDB
+  // Revoke previous full-image Object URL whenever activeLevel changes or clears
+  useEffect(() => {
+    const currentUrl = activeLevel?.imageUrl;
+    return () => {
+      if (currentUrl) {
+        URL.revokeObjectURL(currentUrl);
+      }
+    };
+  }, [activeLevel?.imageUrl]);
+
+  // Fast initial load: read ONLY ~12 KB headers + 128px hsTb thumbnails
   const loadAllAvailableLevels = useCallback(async (signal?: AbortSignal) => {
     setLoadingLevels(true);
     setLoadError(null);
 
     try {
       const [dirResult, customResult] = await Promise.allSettled([
-        discoverDirectoryLevels(signal),
-        loadCachedCustomLevels(),
+        discoverDirectoryLevelSummaries(signal),
+        loadCachedCustomLevelSummaries(),
       ]);
 
       if (signal?.aborted) return;
 
       if (dirResult.status === 'fulfilled') {
         setDirectoryLevels((prev) => {
-          prev.forEach((l) => URL.revokeObjectURL(l.imageUrl));
+          prev.forEach((l) => {
+            if (l.thumbnailUrl) URL.revokeObjectURL(l.thumbnailUrl);
+          });
           return dirResult.value;
         });
       } else {
@@ -129,7 +153,9 @@ export default function App() {
 
       if (customResult.status === 'fulfilled') {
         setCustomLevels((prev) => {
-          prev.forEach((l) => URL.revokeObjectURL(l.imageUrl));
+          prev.forEach((l) => {
+            if (l.thumbnailUrl) URL.revokeObjectURL(l.thumbnailUrl);
+          });
           return customResult.value;
         });
       }
@@ -150,6 +176,46 @@ export default function App() {
     return () => controller.abort();
   }, [loadAllAvailableLevels]);
 
+  // After initial thumbnails load, gently cache full PNGs in the background (1 at a time)
+  const nextUncachedLevel = useMemo(
+    () => directoryLevels.find((l) => !l.isCachedOffline && l.sourceUrl) ?? null,
+    [directoryLevels],
+  );
+
+  useEffect(() => {
+    if (loadingLevels || !isOnline || !nextUncachedLevel?.sourceUrl) {
+      setIsBackgroundCaching(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+    const {catalogId, sourceUrl} = nextUncachedLevel;
+
+    setIsBackgroundCaching(true);
+    void downloadFullLevelToCache(sourceUrl, controller.signal)
+      .then(() => {
+        if (cancelled || controller.signal.aborted) return;
+        setDirectoryLevels((prev) =>
+          prev.map((lvl) =>
+            lvl.catalogId === catalogId
+              ? {...lvl, isCachedOffline: true}
+              : lvl,
+          ),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setIsBackgroundCaching(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [loadingLevels, isOnline, nextUncachedLevel]);
+
   const activeProgressKey = activeLevel?.progressKey ?? '';
   const totalTargets = activeLevel?.metadata.targets.length ?? 0;
 
@@ -168,7 +234,6 @@ export default function App() {
     );
     if (currentIdx === -1) return null;
 
-    // Prefer the next uncompleted level in cyclic order
     for (let offset = 1; offset < allLevels.length; offset++) {
       const candidate = allLevels[(currentIdx + offset) % allLevels.length];
       const validIds = new Set(candidate.metadata.targets.map((t) => t.id));
@@ -180,7 +245,6 @@ export default function App() {
       }
     }
 
-    // Otherwise simply advance to the next level in the list
     return allLevels[(currentIdx + 1) % allLevels.length];
   }, [activeLevel, allLevels, progressMap]);
 
@@ -255,19 +319,54 @@ export default function App() {
   }, [resetSearchTracker]);
 
   const handleSelectLevel = useCallback(
-    (level: LoadedLevel) => {
-      setActiveCatalogId(level.catalogId);
+    async (summary: LevelSummary) => {
+      openLevelAbortRef.current?.abort();
+      const controller = new AbortController();
+      openLevelAbortRef.current = controller;
+
       setHelpEnabled(false);
       setShowCompletionModal(false);
       setImportError(null);
+      setOpeningError(null);
+      setOpeningSummary(summary);
       clearMissPulses();
       resetSearchTracker();
+
+      try {
+        const playable = await loadPlayableLevel(summary, controller.signal);
+        if (controller.signal.aborted) {
+          URL.revokeObjectURL(playable.imageUrl);
+          return;
+        }
+        setActiveLevel(playable);
+        setOpeningSummary(null);
+        if (!summary.isImported && playable.isCachedOffline) {
+          setDirectoryLevels((prev) =>
+            prev.map((lvl) =>
+              lvl.catalogId === summary.catalogId
+                ? {...lvl, isCachedOffline: true}
+                : lvl,
+            ),
+          );
+        }
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setOpeningError(
+          err instanceof Error
+            ? err.message
+            : 'Could not open this level. Check your connection if it has not been cached yet.',
+        );
+      }
     },
     [clearMissPulses, resetSearchTracker],
   );
 
   const handleReturnToLevelSelect = useCallback(() => {
-    setActiveCatalogId(null);
+    openLevelAbortRef.current?.abort();
+    openLevelAbortRef.current = null;
+    setActiveLevel(null);
+    setOpeningSummary(null);
+    setOpeningError(null);
     setHelpEnabled(false);
     setShowCompletionModal(false);
     clearMissPulses();
@@ -377,9 +476,11 @@ export default function App() {
     async (file: File) => {
       setImportError(null);
       try {
-        const loaded = await importAndCachePngFile(file);
-        setCustomLevels((prev) => [loaded, ...prev]);
-        setActiveCatalogId(loaded.catalogId);
+        const {summary, playable} = await importAndCachePngFile(file);
+        setCustomLevels((prev) => [summary, ...prev]);
+        setActiveLevel(playable);
+        setOpeningSummary(null);
+        setOpeningError(null);
         setHelpEnabled(false);
         setShowCompletionModal(false);
         clearMissPulses();
@@ -395,13 +496,15 @@ export default function App() {
     [clearMissPulses, resetSearchTracker],
   );
 
-  const handleDeleteCustomLevel = useCallback(async (level: LoadedLevel) => {
+  const handleDeleteCustomLevel = useCallback(async (level: LevelSummary) => {
     try {
       await removeCachedCustomLevel(level.catalogId);
     } catch {
       // Proceed with state cleanup even if IndexedDB deletion threw
     }
-    URL.revokeObjectURL(level.imageUrl);
+    if (level.thumbnailUrl) {
+      URL.revokeObjectURL(level.thumbnailUrl);
+    }
     setCustomLevels((prev) =>
       prev.filter((item) => item.catalogId !== level.catalogId),
     );
@@ -411,7 +514,9 @@ export default function App() {
       persistProgressMap(next);
       return next;
     });
-    setActiveCatalogId((curr) => (curr === level.catalogId ? null : curr));
+    setActiveLevel((curr) =>
+      curr?.catalogId === level.catalogId ? null : curr,
+    );
   }, []);
 
   // Desktop keyboard shortcuts while playing
@@ -459,7 +564,51 @@ export default function App() {
 
   return (
     <main className="relative h-dvh w-screen overflow-hidden bg-[#FFFBF2] text-[#1E1B18]">
-      {activeLevel ? (
+      {openingSummary ? (
+        <div className="flex h-full w-full items-center justify-center p-6">
+          <div className="neo-surface-lg w-full max-w-xs rounded-3xl bg-white p-6 text-center">
+            {openingSummary.thumbnailUrl && (
+              <img
+                src={openingSummary.thumbnailUrl}
+                alt={openingSummary.displayTitle}
+                width={96}
+                height={96}
+                className="mx-auto h-24 w-24 rounded-2xl border-2 border-[#1E1B18] object-cover"
+              />
+            )}
+            <h1 className="mt-4 text-base font-bold text-[#1E1B18]">
+              {openingSummary.displayTitle}
+            </h1>
+            {openingError ? (
+              <>
+                <p className="mt-2 text-xs font-medium text-[#1E1B18]/75">
+                  {openingError}
+                </p>
+                <div className="mt-5 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectLevel(openingSummary)}
+                    className="neo-btn min-h-[44px] flex-1 rounded-2xl bg-[#FFE89E] px-4 py-2 text-xs font-bold text-[#1E1B18] cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleReturnToLevelSelect}
+                    className="neo-btn min-h-[44px] flex-1 rounded-2xl bg-white px-4 py-2 text-xs font-semibold text-[#1E1B18] cursor-pointer"
+                  >
+                    Back
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="mt-1.5 text-xs text-[#1E1B18]/65">
+                Loading full scene…
+              </p>
+            )}
+          </div>
+        </div>
+      ) : activeLevel ? (
         <>
           <TopHud
             title={activeLevel.displayTitle}
@@ -493,7 +642,7 @@ export default function App() {
             totalCount={totalTargets}
             nextLevelTitle={nextLevel?.displayTitle}
             onNextLevel={
-              nextLevel ? () => handleSelectLevel(nextLevel) : undefined
+              nextLevel ? () => void handleSelectLevel(nextLevel) : undefined
             }
             onPlayAgain={handleResetProgress}
             onClose={() => setShowCompletionModal(false)}
@@ -507,7 +656,10 @@ export default function App() {
           importError={importError}
           progressMap={progressMap}
           muted={muted}
-          onSelectLevel={handleSelectLevel}
+          cachedDirectoryCount={cachedDirectoryCount}
+          totalDirectoryCount={totalDirectoryCount}
+          isBackgroundCaching={isBackgroundCaching}
+          onSelectLevel={(lvl) => void handleSelectLevel(lvl)}
           onImportPng={handleImportPng}
           onDeleteCustomLevel={handleDeleteCustomLevel}
           onToggleMute={handleToggleMute}
