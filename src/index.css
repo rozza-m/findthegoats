@@ -1,0 +1,207 @@
+@import "@fontsource/sora/400.css";
+@import "@fontsource/sora/600.css";
+@import "@fontsource/sora/700.css";
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Sora", ui-sans-serif, system-ui, sans-serif;
+  --color-cream: #FFFBF2;
+  --color-ink: #1E1B18;
+  --color-butter: #FFE89E;
+  --color-mint: #B8F2D6;
+  --color-sky: #BEE9F7;
+  --color-coral: #FFADAD;
+  --color-lilac: #E5D4FF;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: #FFFBF2;
+    color: #1E1B18;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* Rounded pastel neo-brutalist tactile surfaces */
+.neo-surface {
+  border: 2px solid #1E1B18;
+  box-shadow: 3px 3px 0 #1E1B18;
+}
+
+.neo-surface-lg {
+  border: 2.5px solid #1E1B18;
+  box-shadow: 5px 5px 0 #1E1B18;
+}
+
+.neo-btn {
+  border: 2px solid #1E1B18;
+  box-shadow: 3px 3px 0 #1E1B18;
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 120ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 120ms ease;
+}
+
+.neo-btn:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 #1E1B18;
+}
+
+.neo-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 #1E1B18;
+}
+
+.neo-btn-pressed {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 #1E1B18;
+}
+
+/* One-shot compositor-only feedback animations (zero idle battery drain) */
+@keyframes found-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes miss-burst {
+  0% {
+    opacity: 0;
+    transform: scale(0.6) translateX(0);
+  }
+  18% {
+    opacity: 1;
+    transform: scale(1.06) translateX(-4px);
+  }
+  38% {
+    opacity: 1;
+    transform: scale(1) translateX(4px);
+  }
+  58% {
+    opacity: 0.95;
+    transform: scale(1) translateX(-2px);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.18) translateX(0);
+  }
+}
+
+@keyframes already-found-nudge {
+  0% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes help-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Gentle animations strictly active only when Help is on or 40s nudge triggers */
+@keyframes help-bubble-breathe {
+  0%,
+  100% {
+    opacity: 0.76;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes help-dash-crawl {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: var(--help-dash-period, -42px);
+  }
+}
+
+@keyframes help-button-glow {
+  0%,
+  100% {
+    background-color: #FFFFFF;
+    box-shadow: 3px 3px 0 #1E1B18, 0 0 0 0 rgba(255, 224, 115, 0);
+  }
+  50% {
+    background-color: #FFF4C7;
+    box-shadow: 3px 3px 0 #1E1B18, 0 0 18px 4px rgba(255, 214, 79, 0.72);
+  }
+}
+
+.animate-found-pop {
+  animation: found-pop 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-miss-burst {
+  animation: miss-burst 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-already-nudge {
+  animation: already-found-nudge 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-help-in {
+  animation: help-fade-in 180ms ease-out forwards;
+}
+
+.animate-help-bubble {
+  animation: help-bubble-breathe 3.2s ease-in-out infinite;
+}
+
+.animate-help-dash {
+  animation: help-dash-crawl 4.4s linear infinite;
+}
+
+.animate-help-glow {
+  animation: help-button-glow 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-found-pop,
+  .animate-miss-burst,
+  .animate-already-nudge,
+  .animate-help-in {
+    animation-duration: 1ms;
+  }
+  .animate-help-bubble,
+  .animate-help-dash {
+    animation: none;
+  }
+  .animate-help-glow {
+    animation: none;
+    background-color: #FFF4C7;
+    box-shadow: 3px 3px 0 #1E1B18, 0 0 14px 3px rgba(255, 214, 79, 0.65);
+  }
+  .neo-btn {
+    transition: none;
+  }
+}

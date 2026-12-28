@@ -1,0 +1,6 @@
+{
+  "name": "Find the Goats",
+  "description": "An offline-first hidden object puzzle game with embedded PNG levels, smooth pan and zoom, and wobbly hint regions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
