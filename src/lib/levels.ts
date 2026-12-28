@@ -22,8 +22,12 @@ interface ManifestFileEntry {
   thumbnailUrl?: string | null;
 }
 
-export const FULL_LEVEL_CACHE = 'find-the-goats-levels-v2';
-const LEGACY_CACHES = ['find-the-goats-levels-v1', 'find-the-goats-headers-v1'];
+export const FULL_LEVEL_CACHE = 'find-the-goats-levels-v3';
+const LEGACY_CACHES = [
+  'find-the-goats-levels-v1',
+  'find-the-goats-levels-v2',
+  'find-the-goats-headers-v1',
+];
 const MIN_BACKGROUND_CACHE_QUOTA_BYTES = 100 * 1024 * 1024;
 const MIN_BACKGROUND_CACHE_HEADROOM_BYTES = 50 * 1024 * 1024;
 const CUSTOM_HEADER_SLICE_BYTES = 64 * 1024;
